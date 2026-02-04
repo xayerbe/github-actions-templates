@@ -1,0 +1,118 @@
+name: Plan de PRO
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      hub_role_arn:
+        required: true
+        type: string
+      target_role_arn:
+        required: true
+        type: string
+    secrets:
+      FASTLY_TOKEN:
+        required: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  TF_VAR_FASTLY_TOKEN: ${{ secrets.FASTLY_TOKEN }}
+
+jobs:
+  Plan:
+    runs-on: ubuntu-latest
+    # 👇 Asocia el job al Environment del *caller*; así carga sus vars/secrets (PRO)
+    environment: ${{ inputs.environment }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}   # 👈 ahora la lees aquí
+      TF_VAR_region: ${{ vars.AWS_REGION }}  # si lo usas como variable para TF
+      ENVIRONMENT: ${{ inputs.environment }}
+      TF_VAR_bucket_name: ${{ vars.bucket_name }}
+      TF_VAR_prefix: ${{ vars.prefix }}
+      TF_VAR_suffix: ${{ vars.suffix }}
+      TF_VAR_dt_api_url: ${{ vars.dt_api_url }}
+      TF_VAR_dt_secret_arn: ${{ vars.dt_secret_arn }}
+      TF_VAR_dt_secret_name: ${{ vars.dt_secret_name }}
+      TF_VAR_lambda_memory_mb: ${{ vars.lambda_memory_mb }}
+      TF_VAR_lambda_timeout_seconds: ${{ vars.lambda_timeout_seconds }}
+
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '>=1.10.0'
+
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (hub via OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.hub_role_arn }}
+          aws-region: ${{ env.AWS_REGION }}   # 👈 viene del Environment PRO
+          role-session-name: gha-${{ github.run_id }}-${{ github.actor }}
+
+      - name: Ensure jq is available (self-hosted runners)
+        shell: bash
+        run: |
+          if ! command -v jq >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo apt-get update -y && sudo apt-get install -y jq
+            else
+              echo "jq not found and automatic install not supported in this runner"; exit 1
+            fi
+          fi
+
+      - name: Assume target account role (if provided)
+        if: ${{ inputs.target_role_arn != '' }}
+        id: assume_target
+        shell: bash
+        run: |
+          CREDS=$(aws sts assume-role \
+            --role-arn "${{ inputs.target_role_arn }}" \
+            --role-session-name "tf-${{ github.run_id }}-${{ github.actor }}")
+          echo "AWS_ACCESS_KEY_ID=$(echo "$CREDS" | jq -r '.Credentials.AccessKeyId')" >> $GITHUB_ENV
+          echo "AWS_SECRET_ACCESS_KEY=$(echo "$CREDS" | jq -r '.Credentials.SecretAccessKey')" >> $GITHUB_ENV
+          echo "AWS_SESSION_TOKEN=$(echo "$CREDS" | jq -r '.Credentials.SessionToken')" >> $GITHUB_ENV
+          echo "AWS_REGION=${{ env.AWS_REGION }}" >> $GITHUB_ENV
+
+      - name: Terraform Init
+        id: init
+        run: |
+          echo "usando Bucket: ${{ vars.TF_Bucket }}"
+          terraform init \
+            -backend-config="bucket=${{ vars.TF_Bucket }}" \
+            -backend-config="key=${{ vars.TF_State_File }}" \
+            -backend-config="region=${{ vars.TF_Region }}" \
+            -backend-config="encrypt=true"
+
+      - name: Set environment variable to lowercase
+        run: echo "env_name=$(echo ${{ inputs.environment }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+
+      - name: Terraform workspace
+        id: workspace
+        run: terraform workspace select -or-create ${{ env.env_name }}
+
+      - name: Terraform lock
+        id: lock
+        run: terraform validate
+        continue-on-error: false
+
+      - name: Terraform Plan
+        id: plan
+        env:
+          TF_VAR_AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+        run: terraform plan -input=false -out tf.plan
+        continue-on-error: false
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tf.plan
+          path: tf.plan

@@ -1,0 +1,64 @@
+name: Infra Apply
+description: 'Ejecuta terraform apply'
+inputs:
+  GCP_WIF_WORKLOAD_IDENTITY_POOL:
+    description: 'Credenciales de google'
+    required: false
+  GCP_WIF_PROVIDER_ID:
+    description: 'Credenciales de google'  
+    required: false
+  GCP_WIF_SERVICE_ACCOUNT_EMAIL:
+    description: 'Credenciales de google'  
+    required: false 
+  REGION:
+    description: 'Region'
+    required: false
+    default: 'eu-west-1'
+  ENVIRONMENT:
+    description: 'Nombre del entorno de terraform'
+    required: true
+  TF_BUCKET:
+    description: 'Bucket de S3 para el estado de Terraform'
+    required: true
+  TF_BUCKET_PREFIX:
+    description: 'Prefix del Bucket de CloudStorage para el estado de Terraform'
+    required: true    
+  TF_VARS:
+    description: 'Variables de Terraform en formato JSON'
+    required: false    
+  GH_TOKEN:
+    description: 'GitHub Token para acceder a los repositorios'
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@v4
+
+    - name: 'Set up Cloud SDK'
+      uses: 'google-github-actions/setup-gcloud@v3'
+      with:
+        version: '>= 363.0.0'
+
+    - name: Configure GCP credentials
+      uses: google-github-actions/auth@v2
+      with:
+        workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+        service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+        export_environment_variables: true
+    
+    - name: Initialize Terraform
+      uses: ./.github/actions/terraform-base-apply-init@main
+      with:
+        cloud: 'gcp'      
+        environment: ${{ inputs.ENVIRONMENT }}
+        TF_VARS: ${{ inputs.TF_VARS }}
+        GH_TOKEN: ${{ inputs.GH_TOKEN }}
+        TF_BUCKET: ${{ inputs.TF_BUCKET }}
+        TF_BUCKET_PREFIX: ${{ inputs.TF_BUCKET_PREFIX}}
+        TF_STATE_FILE: ${{ inputs.TF_STATE_FILE }}
+        AWS_REGION: ${{ inputs.REGION }}
+      
+    - name: Terraform Apply
+      shell: bash
+      run: terraform apply -auto-approve -input=false tf.plan

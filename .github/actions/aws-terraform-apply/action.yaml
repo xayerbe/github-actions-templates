@@ -1,0 +1,56 @@
+name: AWS Infra Apply
+description: 'Ejecuta terraform apply'
+inputs:
+  AWS_KEY:
+    description: 'AWS Access Key'
+    required: true
+  AWS_SECRET:
+    description: 'AWS Secret Key'
+    required: true
+  AWS_REGION:
+    description: 'AWS Region'
+    required: false
+    default: 'eu-west-1'
+  ENVIRONMENT:
+    description: 'Nombre del entorno de terraform'
+    required: true
+  TF_BUCKET:
+    description: 'Bucket de S3 para el estado de Terraform'
+    required: true
+  TF_STATE_FILE:
+    description: 'Nombre del archivo de estado de Terraform'
+    required: false
+    default: 'terraform.tfstate'
+  TF_VARS:
+    description: 'Variables de Terraform en formato JSON'
+    required: false    
+  GH_TOKEN:
+    description: 'GitHub Token para acceder a los repositorios'
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ inputs.AWS_KEY }}
+        aws-secret-access-key: ${{ inputs.AWS_SECRET }}
+        aws-region: ${{ inputs.AWS_REGION }}
+    
+    - name: Initialize Terraform
+      uses: ./.github/actions/terraform-base-apply-init@main
+      with:
+        cloud: 'aws'                      
+        environment: ${{ inputs.ENVIRONMENT }}
+        TF_VARS: ${{ inputs.TF_VARS }}
+        GH_TOKEN: ${{ inputs.GH_TOKEN }}
+        TF_BUCKET: ${{ inputs.TF_BUCKET }}
+        TF_STATE_FILE: ${{ inputs.TF_STATE_FILE }}
+        AWS_REGION: ${{ inputs.AWS_REGION }}
+      
+    - name: Terraform Apply
+      shell: bash
+      run: terraform apply -auto-approve -input=false tf.plan

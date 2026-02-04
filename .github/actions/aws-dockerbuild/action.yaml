@@ -1,0 +1,96 @@
+name: 'docker build'
+description: 'Docker build '
+inputs:
+  repopath:
+    description: 'Path to checkout the main the repository, useful if already checkout other repos'
+    required: false    
+  dockerfile:
+    description: 'Dockerfile path'
+    required: false
+    default: ./dockerfile
+  buildpath:
+    description: 'Docker build path'
+    required: false
+    default: .
+  buildargs:
+    description: 'Docker build args'
+    required: false
+    default: ""
+  REPOSITORY:
+    description: 'ECR repository name'
+    required: true
+  IMAGE_TAG:
+    description: 'Docker image tag'
+    required: false
+    default: latest
+  AWS_REGION:
+    description: 'AWS region'
+    required: true
+    default: eu-west-1
+  AWS_KEY:
+    description: 'AWS access key'
+    required: true
+  AWS_SECRET:    
+    description: 'AWS secret key'
+    required: true
+outputs:
+  IMAGE:
+    description: "Image tag generated (or found)"
+    value: ${{ steps.check-image.outputs.IMAGE }}
+          
+runs:
+  using: "composite"
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        path: ${{ inputs.repopath }}
+      
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ inputs.AWS_KEY }}
+        aws-secret-access-key: ${{ inputs.AWS_SECRET }}
+        aws-region: ${{ inputs.AWS_REGION }}
+
+    - name: Login to Amazon ECR
+      id: login-ecr
+      uses: aws-actions/amazon-ecr-login@v2
+
+    - name: Check Image
+      id: check-image
+      uses: ./.github/actions/aws-ecr-checkimage@main
+      with:
+        REPOSITORY: ${{ inputs.REPOSITORY }}
+        IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+        AWS_REGION: ${{ inputs.AWS_REGION }}
+        AWS_KEY: ${{ inputs.AWS_KEY }}
+        AWS_SECRET: ${{ inputs.AWS_SECRET }}
+    
+    - name: Build, and tag image
+      id: build-image
+      if: steps.check-image.outputs.CONTINUE == 'true'
+      shell: bash
+      env:
+        REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        REPOSITORY: ${{ inputs.REPOSITORY }}
+        IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+      run: |
+        if [ "${{ inputs.buildargs }}" != "" ]
+        then
+          ARGS=$(echo "${{ inputs.buildargs }}" |  sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | sed 's@^@--build-arg @g' | paste -s -d " ")
+          echo "Building with args: $ARGS"
+          docker build -t $REGISTRY/$REPOSITORY:$IMAGE_TAG ${{ inputs.buildpath }} -f ${{ inputs.dockerfile }} $ARGS
+        else
+          docker build -t $REGISTRY/$REPOSITORY:$IMAGE_TAG ${{ inputs.buildpath }} -f ${{ inputs.dockerfile }}
+        fi  
+        
+    - name: Push docker image to Amazon ECR
+      if: steps.build-image.outcome == 'success'
+      shell: bash
+      env:
+        REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        REPOSITORY: ${{ inputs.REPOSITORY }}
+        IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+      run: |
+        docker push $REGISTRY/$REPOSITORY:$IMAGE_TAG

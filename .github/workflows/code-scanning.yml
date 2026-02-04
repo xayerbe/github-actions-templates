@@ -1,0 +1,31 @@
+name: Code Scanning
+run-name: ${{ github.workflow }} by @${{ github.actor }}
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 10 * * 1'
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  
+
+  sonarqube:
+    name: SAST Scan using SonarQube
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # - uses: sonarsource/sonarqube-scan-action@master
+      - uses: SonarSource/sonarqube-scan-action@v6
+        with:
+          args: '-D sonar.projectKey=${{ github.event.repository.name }} -D sonar.sourceEncoding=UTF-8'
+        env:
+          SONAR_TOKEN: ${{ secrets.CI_SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.CI_SONAR_HOST_URL }}
+
+  

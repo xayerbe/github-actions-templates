@@ -1,0 +1,170 @@
+name: GCP Infra Apply
+
+on:
+  workflow_call:
+    inputs:
+      GCP_WIF_WORKLOAD_IDENTITY_POOL:
+        required: true
+        type: string
+      GCP_WIF_PROVIDER_ID:
+        required: true
+        type: string
+      GCP_WIF_SERVICE_ACCOUNT_EMAIL:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+      TF_VARS:
+        required: false
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+
+  TF-Plan:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}-ro
+    outputs:
+      planExitcode: ${{ steps.plan.outputs.exitcode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout modules repository
+        uses: actions/checkout@v4
+        with:
+          repository: ###REPO terraform modules##
+          token: ${{ secrets.GH_TOKEN }}
+          path: modules     
+      
+      - uses: actions/setup-node@v2
+        with:
+          node-version: '20' 
+        
+      - uses: hashicorp/setup-terraform@v3
+      
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+      
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+
+      - name: Setup Environment
+        run: |
+          echo "${{ inputs.TF_VARS }}" >> $GITHUB_ENV
+
+      - name: Terraform Init
+        id: init
+        run: |
+          echo "usando Bucket: ${{ vars.STATE_BUCKET }}" 
+          terraform init -backend-config="bucket=${{ vars.STATE_BUCKET }}"      
+
+      - name: Set environment variable to lowercase
+        run: echo "env_name=$(echo ${{ inputs.environment }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+
+      - name: Terraform workspace 
+        id: workspace
+        run: terraform workspace select -or-create ${{ vars.TERRAFORM_WORKSPACE }}
+
+      - name: Terraform lock
+        id: lock
+        run: terraform validate
+        continue-on-error: false
+        
+      - name: Terraform Plan
+        id: plan
+        continue-on-error: true
+        env:
+          TF_VAR_REGION: ${{ vars.GOOGLE_REGION }}
+          TF_VAR_PROJECT: ${{ vars.GOOGLE_PROJECT }}
+        run: |
+          terraform plan -input=false -out tf.plan -detailed-exitcode        
+      
+      - uses: actions/upload-artifact@v4
+        name: Upload Terraform configuration
+        with:
+          name: terraform
+          include-hidden-files: true
+          path: .terraform.lock.hcl
+
+      - uses: actions/upload-artifact@v4
+        name: Upload Terraform plan
+        with:
+          name: tf.plan
+          path: tf.plan
+      
+      - uses: actions/upload-artifact@v4
+        name: Upload Terraform modules
+        with:
+          name: modules
+          path: modules
+
+  TF-Apply:
+    runs-on: ubuntu-latest
+    if: needs.TF-Plan.outputs.planExitcode == 2
+    environment: ${{ inputs.environment }}
+    needs: TF-Plan
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/download-artifact@v4
+        name: Download Terraform configuration
+        with:
+          name: terraform
+
+      - uses: actions/download-artifact@v4
+        name: Download Terraform modules
+        with:
+          name: modules
+
+      - uses: actions/download-artifact@v4
+        name: Download Terraform plan
+        with:
+          name: tf.plan
+
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+      
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+
+      
+      - uses: actions/setup-node@v2
+        with:
+          node-version: '20' 
+        
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Setup Environment
+        run: |
+          echo ${{ inputs.TF_VARS }} >> $GITHUB_ENV
+
+      - name: Terraform Init
+        id: init
+        run: |
+          echo "usando Bucket: ${{ vars.STATE_BUCKET }}" 
+          terraform init -backend-config="bucket=${{ vars.STATE_BUCKET }}" 
+      
+      - name: Set environment variable to lowercase
+        run: echo "env_name=$(echo ${{ inputs.environment }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+
+      - name: Terraform workspace 
+        id: workspace
+        run: terraform workspace select -or-create ${{ vars.TERRAFORM_WORKSPACE }}
+        
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -input=false tf.plan

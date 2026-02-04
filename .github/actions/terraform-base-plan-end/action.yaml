@@ -1,0 +1,26 @@
+
+name: 'Terraform Plan End'
+description: 'Sube el plan de Terraform y los módulos a la acción de Terraform'
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/upload-artifact@v4
+      name: Upload Terraform configuration
+      with:
+        name: terraform
+        include-hidden-files: true
+        path: .terraform.lock.hcl
+
+    - uses: actions/upload-artifact@v4
+      name: Upload Terraform plan
+      with:
+        name: tf.plan
+        path: tf.plan
+    
+    - uses: actions/upload-artifact@v4
+      name: Upload Terraform modules
+      with:
+        name: modules
+        path: modules
+

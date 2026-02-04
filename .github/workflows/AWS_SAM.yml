@@ -1,0 +1,74 @@
+name: SAM Validation and Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Perform dry run ( without deploying)'
+        required: false
+        type: boolean
+        default: true      
+
+permissions:
+  id-token: write   # Required for OIDC
+  contents: read
+  pull-requests: write
+
+env:
+  AWS_REGION: eu-west-1
+  DEPLOY_ROLE_ARN: ${{ github.ref_name == 'main' && 'arn:aws:iam::000000000000:role/DevOps-Role' || (github.ref_name == 'pre' && 'arn:aws:iam::000000000000:role/DevOps-Role' || (github.ref_name == 'dev' && 'arn:aws:iam::000000000000:role/DevOps-Role' || 'null')) }} 
+  ENVIRONMENT: ${{ github.ref_name == 'main' && 'pro' || (github.ref_name == 'pre' && 'pre' || (github.ref_name == 'dev' && 'dev' || 'dev')) }} 
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.ref_name == 'main' && 'pro' || (github.ref_name == 'pre' && 'pre' || (github.ref_name == 'dev' && 'dev' || 'dev')) }}    
+    defaults:
+      run:
+        working-directory: sam-app
+    steps:
+      - uses: actions/checkout@v3
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - uses: aws-actions/setup-sam@v2
+
+      - name: Configure AWS credentials (DevOps Account)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::##AccountID##:role/GitHub_actions_role
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHubActions-DevOps   
+    
+      - name: SAM Build
+        run: sam build --use-container
+        
+      - name: SAM Validate Lint
+        run: sam validate --lint
+
+      - name: SAM Validate with Environment
+        run: sam validate --config-env app-${{ env.ENVIRONMENT }}
+
+      - name: SAM Deploy
+        if: github.event.inputs.dry_run != 'true'
+        run: |
+          echo "🔄 Assuming deploy role: ${{ env.DEPLOY_ROLE_ARN }}"
+          # Asumir el rol usando las credenciales actuales (GitHub_actions_role)
+          CREDENTIALS=$(aws sts assume-role \
+            --role-arn ${{ env.DEPLOY_ROLE_ARN }} \
+            --role-session-name "SAM-Deploy-$(date +%s)" \
+            --duration-seconds 3600)
+          
+          export AWS_ACCESS_KEY_ID=$(echo $CREDENTIALS | jq -r '.Credentials.AccessKeyId')
+          export AWS_SECRET_ACCESS_KEY=$(echo $CREDENTIALS | jq -r '.Credentials.SecretAccessKey')
+          export AWS_SESSION_TOKEN=$(echo $CREDENTIALS | jq -r '.Credentials.SessionToken')
+          
+          echo "✅ Role assumed successfully"
+          echo "Verifying target account access:"
+          aws sts get-caller-identity
+          
+          echo "🚀 Deploying SAM application..."
+          sam deploy --config-env app-${{ env.ENVIRONMENT }}        

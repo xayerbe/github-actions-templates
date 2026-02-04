@@ -1,0 +1,92 @@
+
+name: 'Terraform Apply Init'
+description: 'Inicializa el entorno de Terraform  para realizar un Apply'
+inputs:
+  cloud:
+    description: 'Cloud a utilizar para el despliegue, aws, gcp'
+    required: false
+    default: 'main'
+  environment:
+    description: 'Nombre del entorno de terraform'
+    required: true
+  TF_VARS:
+    description: 'Variables de entorno para terraform'
+    required: false
+  TF_BUCKET:
+    description: 'Nombre del bucket de S3 para el backend de terraform'
+    required: true
+  TF_BUCKET_PREFIX:
+    description: 'Prefix del Bucket de CloudStorage para el estado de Terraform'
+    required: false    
+  TF_STATE_FILE:
+    description: 'Nombre del archivo de estado de terraform'
+    required: true
+  REGION:
+    description: 'Region de Cloud donde se encuentra el bucket de S3/CloudStorage'
+    required: true
+  GCP_WIF_WORKLOAD_IDENTITY_POOL:
+    description: 'Credenciales de google'
+    required: false
+  GCP_WIF_PROVIDER_ID:
+    description: 'Credenciales de google'  
+    required: false
+  GCP_WIF_SERVICE_ACCOUNT_EMAIL:
+    description: 'Credenciales de google'  
+    required: false    
+
+    
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/download-artifact@v4
+      name: Download Terraform configuration
+      with:
+        name: terraform
+
+    - uses: actions/download-artifact@v4
+      name: Download Terraform modules
+      with:
+        name: modules
+
+    - uses: actions/download-artifact@v4
+      name: Download Terraform plan
+      with:
+        name: tf.plan     
+
+    - uses: actions/setup-node@v2
+      with:
+        node-version: '20' 
+
+    - uses: hashicorp/setup-terraform@v3
+
+    - name: Setup Environment
+      shell: bash
+      run: |
+        echo "${{ inputs.TF_VARS }}" >> $GITHUB_ENV
+
+    - name: Terraform Init AWS
+      shell: bash
+      id: init-aws
+      if: ${{ inputs.cloud == 'aws' }}
+      run: |
+        echo "usando Bucket S3: ${{ inputs.TF_BUCKET }}" 
+        terraform init -backend-config="bucket=${{ inputs.TF_BUCKET }}" -backend-config="key=${{ inputs.TF_STATE_FILE }}" -backend-config="region=${{ inputs.REGION }}" -backend-config="encrypt=true"
+
+    - name: Terraform Init GCP
+      shell: bash
+      id: init-gcp
+      if: ${{ inputs.cloud == 'gcp' }}
+      run: |
+        echo "usando Bucket GCS: ${{ inputs.TF_BUCKET }}" 
+        terraform init -backend-config="bucket=${{ inputs.TF_BUCKET }}" -backend-config="prefix=${{ inputs.TF_BUCKET_PREFIX}}"
+
+
+    - name: Set environment variable to lowercase
+      shell: bash
+      run: echo "env_name=$(echo ${{ inputs.environment }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+
+    - name: Terraform workspace 
+      id: workspace
+      shell: bash
+      run: terraform workspace select -or-create $env_name #${{ inputs.environment }}
+

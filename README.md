@@ -1,1 +1,1 @@
-# github-actions-templates
+# Workflow and action templates for re-use in Github actions

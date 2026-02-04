@@ -1,0 +1,151 @@
+name: 'ecs deploy'
+description: 'Deploy to AWS ECS'
+inputs:
+  IMAGES:
+    description: 'Docker image tag, lista de imagenes, el orden se usa para reemplazar las imagenes en el task definition'
+    required: true
+  ECS_CLUSTER_NAME:
+    description: 'ECS cluster name'
+    required: true
+  ECS_SERVICE_NAME:
+    description: 'ECS service name'
+    required: true
+  ECS_TASK_DEFINITION:
+    description: 'ECS task definition name'
+    required: false
+    default: ''
+  AWS_REGION:
+    description: 'AWS region'
+    required: false
+    default: eu-west-1
+  AWS_KEY:
+    description: 'AWS access key'
+    required: true
+  AWS_SECRET:    
+    description: 'AWS secret key'
+    required: true
+          
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Python
+      uses: actions/setup-python@v2
+      with:
+        python-version: '3.10'
+    
+    - name: Install dependencies
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        pip install awscli
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ inputs.AWS_KEY }}
+        aws-secret-access-key: ${{ inputs.AWS_SECRET }}
+        aws-region: ${{ inputs.AWS_REGION }}
+
+    - name: Login to Amazon ECR
+      id: login-ecr
+      uses: aws-actions/amazon-ecr-login@v2
+
+    - name: Force deployment
+      shell: bash
+      if: inputs.ECS_TASK_DEFINITION == ''
+      run: |
+        aws ecs update-service --cluster ${{ inputs.ECS_CLUSTER_NAME }} --service ${{ inputs.ECS_SERVICE_NAME }} --force-new-deployment --region ${{ inputs.AWS_REGION }}
+    
+    - name: Install jq
+      id: install-jq
+      shell: bash
+      if: inputs.ECS_TASK_DEFINITION != ''
+      run: sudo apt-get install -y jq
+
+    - name: Current task definition
+      id: current-task-definition
+      shell: bash
+      if: inputs.ECS_TASK_DEFINITION != ''      
+      run: |
+        TASK_DEFINITION=$(aws ecs describe-task-definition \
+          --task-definition ${{ inputs.ECS_TASK_DEFINITION }} \
+          --include TAGS \
+          --region ${{ inputs.AWS_REGION }})
+              
+        TAGS=$(echo "$TASK_DEFINITION" | jq -r '.tags')
+        TASK_DEFINITION=$(echo "$TASK_DEFINITION" | jq '
+          .taskDefinition
+          | del(.status, .revision, .taskDefinitionArn, .requiresAttributes, .registeredAt, .registeredBy, .compatibilities)
+        ')
+
+        if [ "${{ runner.debug }}" == "1" ]
+        then
+          echo "Current task definition: $TASK_DEFINITION"
+          echo "Current task definition tags: $TAGS"
+        fi
+
+        echo 'TASK_DEFINITION<<EOF' >> $GITHUB_OUTPUT
+        echo $TASK_DEFINITION >> $GITHUB_OUTPUT
+        echo 'EOF' >> $GITHUB_OUTPUT
+
+        echo 'TAGS<<EOF' >> $GITHUB_OUTPUT
+        echo "$TAGS" >> $GITHUB_OUTPUT
+        echo 'EOF' >> $GITHUB_OUTPUT
+        
+    - name: Update Task Definition
+      id: update-task-definition
+      shell: bash
+      if: steps.current-task-definition.outcome == 'success'
+      run: |
+        TASK_DEFINITION='${{ steps.current-task-definition.outputs.TASK_DEFINITION }}'
+        OLD_IMAGES=$(echo "$TASK_DEFINITION" | jq -r '.containerDefinitions[].image')
+
+        echo "Old images: $OLD_IMAGES"
+        echo "New images: ${{ inputs.IMAGES }}"
+
+        CLEAN_IMAGES=$(echo "${{ inputs.IMAGES }}" | awk '{$1=$1};1')
+        i=0
+        while IFS= read -r line
+        do
+          echo "Replacing image at index $i with $line."
+          TASK_DEFINITION=$(echo "$TASK_DEFINITION" | jq --arg IMAGE "$line" --arg INDEX "$i" '
+            .containerDefinitions[$INDEX | tonumber].image = $IMAGE
+          ')
+          i=$((i + 1))          
+        done <<< "$CLEAN_IMAGES"
+
+        if [ "${{ runner.debug }}" == "1" ]
+        then
+          echo "Updated task definition: $TASK_DEFINITION"
+        fi
+
+        echo 'TASK_DEFINITION<<EOF' >> $GITHUB_OUTPUT
+        echo $TASK_DEFINITION >> $GITHUB_OUTPUT
+        echo 'EOF' >> $GITHUB_OUTPUT
+
+    - name: Register new task definition revision
+      id: register_task
+      shell: bash
+      if: steps.update-task-definition.outcome == 'success'
+      run: |        
+        REGISTERED=$(aws ecs register-task-definition \
+          --region ${{ inputs.AWS_REGION }} \
+          --cli-input-json '${{ steps.update-task-definition.outputs.TASK_DEFINITION }}' \
+          --tags '${{ steps.current-task-definition.outputs.TAGS }}')
+
+        NEW_ARN=$(echo "$REGISTERED" | jq -r '.taskDefinition.taskDefinitionArn')
+        echo "New task definition ARN: $NEW_ARN"
+
+        echo "task_arn=$NEW_ARN" >> $GITHUB_OUTPUT
+
+    - name: Force deployment
+      shell: bash
+      if: steps.register_task.outcome == 'success'
+      run: |
+        echo "Updating ECS service with new task definition..."
+
+        aws ecs update-service \
+          --cluster ${{ inputs.ECS_CLUSTER_NAME }} \
+          --service ${{ inputs.ECS_SERVICE_NAME }} \
+          --task-definition ${{ steps.register_task.outputs.task_arn }} \
+          --region ${{ inputs.AWS_REGION }}

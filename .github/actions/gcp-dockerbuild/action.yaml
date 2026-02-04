@@ -1,0 +1,111 @@
+name: 'docker build'
+description: 'Docker build '
+inputs:
+  repopath:
+    description: 'Path to checkout the main the repository, useful if already checkout other repos'
+    required: false    
+  dockerfile:
+    description: 'Dockerfile path'
+    required: false
+    default: ./dockerfile
+  buildpath:
+    description: 'Docker build path'
+    required: false
+    default: .
+  buildargs:
+    description: 'Docker build args'
+    required: false
+    default: ""
+  REPOSITORY:
+    description: 'ECR repository name'
+    required: true
+  IMAGE_TAG:
+    description: 'Docker image tag'
+    required: false
+    default: latest
+  GOOGLE_CREDENTIALS:
+    description: 'Credenciales de google'
+    required: true
+  GOOGLE_REGION:
+    description: 'region de google'
+    required: false
+    default: europe-west1
+  GCP_PROJECT:
+    description: 'GCP project name'
+    required: true
+          
+runs:
+  using: "composite"
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        path: ${{ inputs.repopath }}
+    
+    - name: 'Set up Cloud SDK'
+      uses: 'google-github-actions/setup-gcloud@v3'
+      with:
+        version: '>= 363.0.0'
+      
+    - name: Configure GCP credentials
+      uses: google-github-actions/auth@v2
+      with:
+        credentials_json: ${{ inputs.GOOGLE_CREDENTIALS }}
+
+
+    - name: Check Image
+      id: check-image
+      shell: bash {0}
+      env:
+        REPOSITORY: ${{ inputs.REPOSITORY }}
+        IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+      run: |
+        if [ $IMAGE_TAG != "latest" ] && [ $(gcloud artifacts docker images list "$IMAGE_PATH" --include-tags --filter="tags=$IMAGE_TAG" --format="value(tags)" | grep -q "$IMAGE_TAG") ];
+        then
+          echo "Image already exists"
+          echo "CONTINUE=false" >> $GITHUB_OUTPUT
+        else
+          echo "Image does not exist"
+          echo "CONTINUE=true" >> $GITHUB_OUTPUT
+        fi
+
+    - name: login to GCP Artifact Registry
+      id: login-registry
+      if: steps.check-image.outputs.CONTINUE == 'true'
+      shell: bash
+      run: |-
+        gcloud auth configure-docker ${{ inputs.GOOGLE_REGION }}-docker.pkg.dev
+
+    - name: Build, and tag image
+      id: build-image
+      if: steps.login-registry.outcome == 'success'
+      shell: bash
+      env:
+        REGISTRY: ${{ inputs.GOOGLE_REGION }}-docker.pkg.dev/${{ inputs.GCP_PROJECT }}
+        REPOSITORY: ${{ inputs.REPOSITORY }}
+        IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+      run: |
+        if [ "${{ inputs.buildargs }}" != "" ]
+        then
+          docker build -t $REGISTRY/$REPOSITORY:$IMAGE_TAG ${{ inputs.buildpath }} -f ${{ inputs.dockerfile }} $(echo ${{ inputs.buildargs }}| sed 's@^@--build-arg @g' | paste -s -d " ")
+        else
+          docker build -t $REGISTRY/$REPOSITORY:$IMAGE_TAG ${{ inputs.buildpath }} -f ${{ inputs.dockerfile }}
+        fi  
+        if [ $IMAGE_TAG != "latest" ]
+        then
+          docker tag $REGISTRY/$REPOSITORY:$IMAGE_TAG $REGISTRY/$REPOSITORY:latest
+        fi     
+        
+    - name: Push docker image to gcp registry
+      if: steps.build-image.outcome == 'success'
+      shell: bash
+      env:
+        REGISTRY: ${{ inputs.GOOGLE_REGION }}-docker.pkg.dev/${{ inputs.GCP_PROJECT }}
+        REPOSITORY: ${{ inputs.REPOSITORY }}
+        IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+      run: |
+        docker push $REGISTRY/$REPOSITORY:$IMAGE_TAG
+        if [ $IMAGE_TAG != "latest" ]
+        then
+          docker push $REGISTRY/$REPOSITORY:latest
+        fi

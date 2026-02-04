@@ -1,0 +1,116 @@
+name: Helm Infra Plan
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      CLUSTER:
+        required: true
+        type: string
+      HELM_SETS:
+        required: true
+        type: string
+      HELM_DEPLOY:
+        required: true
+        type: string
+      HELM_CHART:
+        required: true
+        type: string
+      HELM_CHART_VERSION:
+        required: true
+        type: string
+      HELM_NAMESPACE:
+        required: true
+        type: string
+      GCP_WIF_WORKLOAD_IDENTITY_POOL:
+        description: 'Credenciales de google'
+        required: false
+        type: string
+      GCP_WIF_PROVIDER_ID:
+        description: 'Credenciales de google'  
+        required: false
+        type: string
+      GCP_WIF_SERVICE_ACCOUNT_EMAIL:
+        description: 'Credenciales de google'  
+        required: false 
+        type: string
+    secrets:
+      HELM_SECRET_SETS:
+        required: true
+      GOOGLE_CREDENTIALS:
+        required: true
+      
+
+jobs:
+
+  Helm-Plan:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}-ro
+    outputs:
+      planExitcode: ${{ steps.plan.outputs.exitcode }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4.3.0
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+      
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v1
+        with:
+          project_id: ${{ vars.GOOGLE_PROJECT }}
+          cluster_name: ${{ inputs.CLUSTER }}
+          location: ${{ vars.GOOGLE_REGION }}
+      
+      - name: Install Helm diff
+        run: helm plugin install https://github.com/databus23/helm-diff
+
+      - name: Helm diff
+        shell: bash {0}
+        id: plan
+        continue-on-error: true
+        run: |
+          echo ${{ inputs.HELM_SETS }} ${{ secrets.HELM_SECRET_SETS }} | xargs helm diff upgrade ${{ inputs.HELM_DEPLOY }} ${{ inputs.HELM_CHART }} --version ${{ inputs.HELM_CHART_VERSION }} -n ${{ inputs.HELM_NAMESPACE }} --detailed-exitcode
+          echo "exitcode=$?" >> $GITHUB_OUTPUT
+
+  Helm-Apply:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    if: needs.Helm-Plan.outputs.planExitcode > 0
+    needs: Helm-Plan
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4.3.0
+
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v1
+        with:
+          project_id: ${{ vars.GOOGLE_PROJECT }}
+          cluster_name: ${{ inputs.CLUSTER }}
+          location: ${{ vars.GOOGLE_REGION }}
+      
+      - name: Helm upgrade/install
+        run: echo ${{ inputs.HELM_SETS }} ${{ secrets.HELM_SECRET_SETS }} | xargs helm upgrade ${{ inputs.HELM_DEPLOY }} ${{ inputs.HELM_CHART }} --version ${{ inputs.HELM_CHART_VERSION }} -n ${{ inputs.HELM_NAMESPACE }} --install --wait --timeout 600s
+          

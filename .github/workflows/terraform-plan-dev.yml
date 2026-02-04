@@ -1,0 +1,198 @@
+name: Testing Terraform feature Optimization Workloads
+
+on:
+  workflow_dispatch:
+    inputs:
+      workload_path:
+        description: 'Workload path to deploy (e.g., terraform/eks, terraform/Workload)'
+        required: true
+        type: string
+      tfvars_file:
+        description: 'Terraform variables file to use (e.g., "environments/labs.tfvars", leave empty for "terraform.tfvars")'
+        required: false
+        type: string
+
+
+permissions:
+  id-token: write   # Required for OIDC
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: 1.14.3
+  AWS_REGION: eu-west-1
+
+jobs:
+  validate-workload:
+    name: Validate Workload
+    runs-on: ubuntu-latest
+    outputs:
+      has-changes: ${{ steps.detect.outputs.has-changes }}
+      deployment-matrix: ${{ steps.detect.outputs.deployment-matrix }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate workload path
+        id: detect
+        run: |
+          echo "🔍 Validating workload for deployment..."
+          
+          WORKLOAD_PATH="${{ github.event.inputs.workload_path }}"
+          
+          if [[ ! -d "$WORKLOAD_PATH" ]]; then
+            echo "❌ Workload path '$WORKLOAD_PATH' does not exist"
+            exit 1
+          fi
+          
+          if [[ ! $(find "$WORKLOAD_PATH" -name "*.tf" -type f | head -1) ]]; then
+            echo "❌ No Terraform files found in '$WORKLOAD_PATH'"
+            exit 1
+          fi
+          
+          echo "📁 Manual deployment requested for: $WORKLOAD_PATH"
+          echo "has-changes=true" >> $GITHUB_OUTPUT
+          
+          # Environment is automatically determined from folder structure
+          # Each folder represents a target environment/account
+          if [[ "$WORKLOAD_PATH" == *"/"* ]]; then
+            # Multi-level path like security/vpc -> first part is the target environment
+            TARGET_ENV=$(echo "$WORKLOAD_PATH" | cut -d'/' -f1)
+          else
+            # Single-level path like bi-dev -> folder name is the target environment
+            TARGET_ENV="$WORKLOAD_PATH"
+          fi
+          
+          # Allow manual override if specified
+          MANUAL_ENV="${{ github.event.inputs.environment }}"
+          if [[ -n "$MANUAL_ENV" ]]; then
+            TARGET_ENV="$MANUAL_ENV"
+            echo "🎯 Using manually specified environment: $TARGET_ENV"
+          else
+            echo "🎯 Auto-detected target environment: $TARGET_ENV"
+          fi
+          
+          echo "deployment-matrix=[{\"workload\":\"$WORKLOAD_PATH\",\"environments\":\"$TARGET_ENV\"}]" >> $GITHUB_OUTPUT
+
+
+  deploy:
+    name: Deploy Workload
+    runs-on: ubuntu-latest
+    needs: validate-workload
+    environment:
+      name: dev
+    if: github.event_name == 'workflow_dispatch' && needs.validate-workload.outputs.has-changes == 'true'
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        deployment: ${{ fromJson(needs.validate-workload.outputs.deployment-matrix) }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set environment variable to lowercase
+        shell: bash
+        run: echo "env_name=$(echo dev | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+  
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS credentials (DevOps Account)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::##AccountID##:role/GitHub_actions_role
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: GitHubActions-DevOps
+
+      - name: Verify DevOps Account Access
+        run: |
+          echo "Verifying access to DevOps account:"
+          aws sts get-caller-identity
+
+      - name: Configure Git Credentials for Private Modules
+        run: |
+          git config --global url."https://${{ secrets.GH_PAT }}@github.com/".insteadOf "https://github.com/"
+
+      - name: Determine TFVars File
+        id: env-config
+        working-directory: ${{ matrix.deployment.workload }}
+        run: |
+          WORKLOAD="${{ matrix.deployment.workload }}"
+          
+          echo "🎯 Workload: $WORKLOAD"
+          
+          # Use specified tfvars file or default to terraform.tfvars
+          TFVARS_INPUT="${{ github.event.inputs.tfvars_file }}"
+          if [[ -n "$TFVARS_INPUT" ]]; then
+            TFVARS_FILE="$TFVARS_INPUT"
+            if [[ ! -f "$TFVARS_FILE" ]]; then
+              echo "❌ Specified tfvars file not found: $TFVARS_FILE"
+              echo "Available tfvars files:"
+              find . -name "*.tfvars" -type f
+              exit 1
+            fi
+            echo "📄 Using specified tfvars file: $TFVARS_FILE"
+          else
+            TFVARS_FILE="terraform.tfvars"
+            if [[ ! -f "$TFVARS_FILE" ]]; then
+              echo "❌ Default terraform.tfvars not found"
+              echo "Available tfvars files:"
+              find . -name "*.tfvars" -type f
+              echo "Please specify tfvars_file input or ensure terraform.tfvars exists"
+              exit 1
+            fi
+            echo "📄 Using default tfvars file: $TFVARS_FILE"
+          fi
+          
+          echo "tfvars_file=$TFVARS_FILE" >> $GITHUB_OUTPUT
+          echo "workload_name=$(basename $WORKLOAD)" >> $GITHUB_OUTPUT
+          echo "account_name=$(echo $WORKLOAD | cut -d'/' -f1)" >> $GITHUB_OUTPUT
+
+      - name: Terraform Init
+        working-directory: ${{ matrix.deployment.workload }}
+        run: |
+          echo "🚀 Initializing Terraform for ${{ matrix.deployment.workload }}"
+          terraform init
+
+
+      - name: Terraform workspace 
+        shell: bash
+        id: workspace
+        working-directory: ${{ matrix.deployment.workload }}
+        run: terraform workspace select -or-create $env_name 
+
+      - name: Terraform Validate
+        working-directory: ${{ matrix.deployment.workload }}
+        run: |
+          echo "✅ Validating Terraform configuration"
+          terraform validate
+
+      - name: Terraform Plan
+        working-directory: ${{ matrix.deployment.workload }}
+        run: |
+          echo "📋 Planning deployment for $env_name"
+          terraform plan \
+            -var-file="${{ steps.env-config.outputs.tfvars_file }}" \
+            -out=tfplan
+
+      - name: Terraform Plan Summary
+        working-directory: ${{ matrix.deployment.workload }}
+        run: |
+          echo "📊 Plan Summary:"
+          terraform show -no-color tfplan
+      - name: Dry Run Notice
+        run: |
+          echo "## ✅ DRY RUN COMPLETED - ${{ matrix.deployment.workload }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Workload:** ${{ matrix.deployment.workload }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Environment:** $env_name" >> $GITHUB_STEP_SUMMARY
+          echo "- **Status:** Plan generated and validated successfully" >> $GITHUB_STEP_SUMMARY
+          echo "- **TFVars:** ${{ steps.env-config.outputs.tfvars_file }}" >> $GITHUB_STEP_SUMMARY          
+
+

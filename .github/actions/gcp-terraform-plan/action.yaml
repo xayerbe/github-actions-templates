@@ -1,0 +1,88 @@
+name: Infra Plan
+description: 'Ejecuta terraform plan'
+inputs:
+  GCP_WIF_WORKLOAD_IDENTITY_POOL:
+    description: 'Credenciales de google'
+    required: false
+  GCP_WIF_PROVIDER_ID:
+    description: 'Credenciales de google'  
+    required: false
+  GCP_WIF_SERVICE_ACCOUNT_EMAIL:
+    description: 'Credenciales de google'  
+    required: false 
+  REGION:
+    description: 'Region'
+    required: false
+    default: 'eu-west-1'
+  environment:
+    description: 'Nombre del entorno de terraform'
+    required: true
+  TF_BUCKET:
+    description: 'Bucket de CloudStorage para el estado de Terraform'
+    required: true
+  TF_BUCKET_PREFIX:
+    description: 'Prefix del Bucket de CloudStorage para el estado de Terraform'
+    required: true    
+  TF_VARS:
+    description: 'Variables de Terraform en formato JSON'
+    required: false    
+  GH_TOKEN:
+    description: 'GitHub Token para acceder a los repositorios'
+    required: true
+outputs:
+    continue: 
+      description: 'Exit code of the Terraform plan command'
+      value: ${{ steps.plan.outputs.exitcode == '2' && 'true' || null }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/checkout@v4
+    - name: Checkout modules repository
+      uses: actions/checkout@v4
+      with:
+        repository: ###REPO terraform modules##
+        token: ${{ inputs.GH_TOKEN }}
+        path: modules   
+
+    - uses: actions/setup-node@v2
+      with:
+        node-version: '20' 
+
+    - uses: hashicorp/setup-terraform@v3
+
+    - name: 'Set up Cloud SDK'
+      uses: 'google-github-actions/setup-gcloud@v3'
+      with:
+        version: '>= 363.0.0'
+    
+    - name: Configure GCP credentials
+      uses: google-github-actions/auth@v2
+      with:
+        workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+        service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+        export_environment_variables: true
+  
+    - name: Initialize Terraform
+      uses: ./.github/actions/terraform-base-init@main
+      with:
+        cloud: 'gcp'
+        environment: ${{ inputs.environment }}
+        TF_VARS: ${{ inputs.TF_VARS }}
+        GH_TOKEN: ${{ inputs.GH_TOKEN }}
+        TF_BUCKET: ${{ inputs.TF_BUCKET }}
+        TF_BUCKET_PREFIX: ${{ inputs.TF_BUCKET_PREFIX}}
+        TF_STATE_FILE: ${{ inputs.TF_STATE_FILE }}
+        REGION: ${{ inputs.REGION }}
+        lock: true       
+          
+    - name: Terraform Plan
+      id: plan
+      shell: bash
+      run: |
+        terraform plan -input=false -out tf.plan -detailed-exitcode
+    
+    - name: Push Terraform plan
+      uses: ./.github/actions/terraform-base-plan-end@main
+
+

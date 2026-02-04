@@ -1,0 +1,139 @@
+name: GCP Infra Apply
+
+on:
+  workflow_call:
+    inputs:
+      GCP_WIF_WORKLOAD_IDENTITY_POOL:
+        required: true
+        type: string
+      GCP_WIF_PROVIDER_ID:
+        required: true
+        type: string
+      GCP_WIF_SERVICE_ACCOUNT_EMAIL:
+        required: true
+        type: string
+      REGION:
+        required: true
+        type: string  
+      environment:
+        required: true
+        type: string
+      env_approvers:
+        required: true
+        type: string        
+      TF_VARS:
+        required: false
+        type: string
+
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+
+  TF-Plan:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      planExitcode: ${{ steps.plan.outputs.exitcode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout modules repository
+        uses: actions/checkout@v4
+        with:
+          repository: ###REPO terraform modules##
+          token: ${{ secrets.GH_TOKEN }}
+          path: modules     
+      
+      - uses: actions/setup-node@v2
+        with:
+          node-version: '20' 
+        
+      - uses: hashicorp/setup-terraform@v3
+      
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+      
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+
+      - name: Setup Environment
+        run: |
+          echo "${{ inputs.TF_VARS }}" >> $GITHUB_ENV
+
+      - name: Initialize Terraform
+        uses: ./.github/actions/terraform-base-init@main
+        with:
+          cloud: 'gcp'
+          environment: ${{ inputs.environment }}
+          TF_VARS: ${{ inputs.TF_VARS }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TF_BUCKET: ${{ vars.STATE_BUCKET }}
+          TF_BUCKET_PREFIX: ${{ vars.PREFIX_BUCKET}}
+          TF_STATE_FILE: ${{ inputs.TF_STATE_FILE }}
+          REGION: ${{ inputs.GCP_REGION }}
+          lock: true
+    
+      - name: Terraform Plan
+        id: plan
+        continue-on-error: true
+        # env:
+        #   TF_VAR_REGION: ${{ vars.GOOGLE_REGION }}
+        #   TF_VAR_PROJECT: ${{ vars.GOOGLE_PROJECT }}
+        run: |
+          terraform plan -input=false -out tf.plan -detailed-exitcode        
+ 
+      - name: Push Terraform plan
+        uses: ./.github/actions/terraform-base-plan-end@main
+
+  Approval:
+    name: Aprobación manual
+    if: needs.TF-Plan.outputs.planExitcode == 2    
+    needs: TF-Plan
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.env_approvers}}
+    steps:
+      - name: Esperando aprobación manual
+        run: date
+
+  TF-Apply:
+    runs-on: ubuntu-latest
+    if: needs.TF-Plan.outputs.planExitcode == 2 && needs.Approval.result == 'success'
+    environment: ${{ inputs.environment }}
+    needs: [TF-Plan, Approval]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+      
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ vars.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ vars.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+      
+      - name: Initialize Terraform
+        uses: ./.github/actions/terraform-base-apply-initv2@main
+        with:
+          environment: ${{ inputs.environment }}
+          TF_VARS: ${{ inputs.TF_VARS }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TF_BUCKET: ${{ inputs.TF_BUCKET }}
+          TF_BUCKET_PREFIX: ${{ vars.PREFIX_BUCKET}}          
+          TF_STATE_FILE: ${{ inputs.TF_STATE_FILE }}
+          AWS_REGION: ${{ inputs.AWS_REGION }}
+        
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -input=false tf.plan

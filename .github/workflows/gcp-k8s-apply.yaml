@@ -1,0 +1,99 @@
+name: k8s Infra Plan
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      CLUSTER:
+        required: true
+        type: string
+      K8S_PATH:
+        required: true
+        type: string
+      K8S_NAMESPACE:
+        required: true
+        type: string
+      GCP_WIF_WORKLOAD_IDENTITY_POOL:
+        description: 'Credenciales de google'
+        required: false
+        type: string
+      GCP_WIF_PROVIDER_ID:
+        description: 'Credenciales de google'  
+        required: false
+        type: string
+      GCP_WIF_SERVICE_ACCOUNT_EMAIL:
+        description: 'Credenciales de google'  
+        required: false
+        type: string
+
+jobs:
+
+  k8s-Plan:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}-ro
+    outputs:
+      planExitcode: ${{ steps.plan.outputs.exitcode }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+      
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v1
+        with:
+          project_id: ${{ vars.GOOGLE_PROJECT }}
+          cluster_name: ${{ inputs.CLUSTER }}
+          location: ${{ vars.GOOGLE_REGION }}
+      
+      - name: Diff k8s
+        shell: bash {0}
+        continue-on-error: true
+        id: plan
+        run: |
+          kubectl diff -f ${{ inputs.K8S_PATH }} -R  -n ${{ inputs.K8S_NAMESPACE }} 
+          echo "exitcode=$?" >> $GITHUB_OUTPUT
+
+  k8s-Apply:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    if: needs.k8s-Plan.outputs.planExitcode == 1
+    needs: k8s-Plan
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      
+      - name: 'Set up Cloud SDK'
+        uses: 'google-github-actions/setup-gcloud@v3'
+        with:
+          version: '>= 363.0.0'
+      
+      - name: Configure GCP credentials
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: 'projects/##WIF_PROJECT_ID##/locations/global/workloadIdentityPools/${{ inputs.GCP_WIF_WORKLOAD_IDENTITY_POOL }}/providers/${{ inputs.GCP_WIF_PROVIDER_ID }}'
+          service_account: ${{ inputs.GCP_WIF_SERVICE_ACCOUNT_EMAIL }}
+          export_environment_variables: true
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v1
+        with:
+          project_id: ${{ vars.GOOGLE_PROJECT }}
+          cluster_name: ${{ inputs.CLUSTER }}
+          location: ${{ vars.GOOGLE_REGION }}
+      
+      - name: Apply k8s
+        run: kubectl apply -f ${{ inputs.K8S_PATH }} -R  -n ${{ inputs.K8S_NAMESPACE }} 
+          
